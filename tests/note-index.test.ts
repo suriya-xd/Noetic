@@ -1,5 +1,6 @@
 import { NoteIndex } from "../src/notes/search/noteIndex";
 import { openOptions } from "../src/notes/search/useSearch";
+import { blend, nearest } from "../src/notes/search/blend";
 import { eq } from "./check";
 
 const indexOf = (texts: Record<string, string>, unread: string[] = []) => {
@@ -66,4 +67,32 @@ console.log("\nopening a result");
   const [byName, byText] = index.search("plan");
   eq("found by name only: just opens", openOptions(byName, "plan"), {});
   eq("found in the text: with find", openOptions(byText, " plan "), { find: "plan" });
+}
+
+console.log("\nby meaning");
+{
+  const near = (path: string, score: number, line = 0) => ({ path, score, line });
+  eq("near enough, nearest first", nearest([near("A.md", 0.31), near("B.md", 0.5), near("C.md", 0.29)]).map((n) => n.path), ["B.md", "A.md"]);
+  eq("at most ten", nearest(Array.from({ length: 12 }, (_, i) => near(`${i}.md`, 0.5))).length, 10);
+  eq("high in both comes first", blend(["a", "b", "c"], ["c", "d"]), ["c", "a", "b", "d"]);
+  eq("the first list wins a tie", blend(["a"], ["b"]), ["a", "b"]);
+
+  const index = indexOf({
+    "Shop.md": "---\nx: y\n---\n# List\n\nmilk and **eggs**\n\nbread",
+    "Food.md": "food for the cat",
+    "Diary.md": "ate food",
+  });
+  const search = (q: string, ...notes: ReturnType<typeof near>[]) => index.search(q, 50, notes);
+  const [shop] = search("groceries", near("Shop.md", 0.5, 5));
+  eq("found without any of its words", shop, { path: "Shop.md", passage: { text: "milk and eggs", matches: [] }, line: 5 });
+  eq("opens at the line", openOptions(shop, "groceries"), { line: 5 });
+  eq("not when it is too far off", search("groceries", near("Shop.md", 0.2)), []);
+  eq("a note that is gone", search("groceries", near("Gone.md", 0.9)), []);
+  eq("a line that is gone", search("groceries", near("Shop.md", 0.9, 99)), [{ path: "Shop.md", passage: null }]);
+  eq("a note with that name stays first", search("food", near("Shop.md", 0.9), near("Diary.md", 0.8)).map((h) => h.path), ["Food.md", "Diary.md", "Shop.md"]);
+  const [diary] = index.search("ate", 50, [near("Diary.md", 0.9)]);
+  eq("all words in the passage: opens with find", openOptions(diary, "ate"), { find: "ate" });
+  const [partly] = search("eating bread", near("Shop.md", 0.6, 5));
+  eq("only some of them: opens at the meaning", [partly.passage?.text, partly.line], ["milk and eggs", 5]);
+  eq("a line inside a paragraph starts there", indexOf({ "A.md": "one\ntwo\nthree" }).search("x", 5, [near("A.md", 0.9, 1)])[0].passage?.text, "two three");
 }

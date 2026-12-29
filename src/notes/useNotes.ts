@@ -19,7 +19,12 @@ export interface OpenFileOptions {
   newTab?: boolean;
   /** Opens find in the note with these words in it. */
   find?: string;
+  /** Opens the note at this line, from 0. */
+  line?: number;
 }
+
+/** Where to go in a note that was just opened: to words in it, or to a line. */
+export type FindRequest = { path: string } & ({ query: string } | { line: number });
 
 /**
  * Renames or moves a file or folder. Resolves to false when refused (the name is taken) or failed.
@@ -45,8 +50,8 @@ export function useNotes(showToast: ShowToast) {
   const [tabs, setTabs] = useState<string[]>([]);
   /** Advances when the open note changed on disk, so its editor is rebuilt from the file. */
   const [editorVersion, setEditorVersion] = useState(0);
-  /** Words to find in the note just opened, until its editor has done so. */
-  const [findRequest, setFindRequest] = useState<{ path: string; query: string } | null>(null);
+  /** Where to go in the note just opened, until its editor has done so. */
+  const [findRequest, setFindRequest] = useState<FindRequest | null>(null);
   const findRequestUsed = useCallback(() => setFindRequest(null), []);
   /** Counts edits written to disk. */
   const [saves, setSaves] = useState(0);
@@ -151,7 +156,8 @@ export function useNotes(showToast: ShowToast) {
         const previous = openPathRef.current;
         setOpenContent(content);
         setOpenPath(path);
-        setFindRequest(options?.find ? { path, query: options.find } : null);
+        if (options?.find) setFindRequest({ path, query: options.find });
+        else setFindRequest(options?.line === undefined ? null : { path, line: options.line });
         setTabs((open) => {
           if (open.includes(path)) return open;
           const slot = previous ? open.indexOf(previous) : -1;

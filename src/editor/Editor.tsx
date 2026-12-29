@@ -32,13 +32,13 @@ import { linkIndex } from "../notes/links/linkIndex";
 import { pagesRead } from "../notes/readPages";
 import { fileNameFromTitle } from "../notes/noteTitle";
 import { asPage, folderOf, isNote, joinPath, linkNameOf } from "../notes/paths";
-import type { OpenFileOptions, RenameHandler } from "../notes/useNotes";
+import type { FindRequest, OpenFileOptions, RenameHandler } from "../notes/useNotes";
 import { blockDragHandle } from "./blockDrag";
 import type { FormatKind } from "./editorCommands";
 import { EditorHeader } from "./EditorHeader";
 import { FormatToolbar } from "./FormatToolbar";
 import { FindBar } from "./FindBar";
-import { findField, findInNote, findSpec, samePlace, stepSpec } from "./findInNote";
+import { findField, findInNote, findSpec, lineSpec, samePlace, stepSpec } from "./findInNote";
 import { isDialogOpen, useEscapeKey } from "../ui/useEscapeKey";
 import { isShortcut } from "../platform/shortcuts";
 import { BacklinksPanel } from "./BacklinksPanel";
@@ -86,8 +86,8 @@ interface EditorProps {
   /** Saves an image with the notes; null when it couldn't be. */
   onAddImage: (file: File) => Promise<string | null>;
   onPreviewImage: (src: string, alt?: string, title?: string) => void;
-  /** Opens find with these words, for a note opened from a search. */
-  findRequest: { path: string; query: string } | null;
+  /** Opens find with these words, or goes to this line, for a note opened from a search. */
+  findRequest: FindRequest | null;
   /** Called once that is done, so an editor rebuilt after a sync doesn't do it again. */
   onFindRequestUsed: () => void;
   /** Outlives this editor, so find goes on where it was when a sync rebuilds it. */
@@ -541,7 +541,11 @@ export const Editor: FC<EditorProps> = ({
   // After the effect above, which makes the view of a note that was just opened.
   useEffect(() => {
     if (findRequest?.path !== filePath) return;
-    findQuery(findRequest.query);
+    if ("query" in findRequest) findQuery(findRequest.query);
+    else {
+      const view = editorViewRef.current;
+      view?.dispatch(lineSpec(view.state, findRequest.line));
+    }
     onFindRequestUsed();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [findRequest]);

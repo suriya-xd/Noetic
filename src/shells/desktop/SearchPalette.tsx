@@ -12,8 +12,9 @@ import { revealInSidebar } from "./revealInSidebar";
 /** The notes search, over whatever is open. A result opens at the match. */
 export const SearchPalette: FC<{ notes: Notes; onClose: () => void }> = ({ notes, onClose }) => {
   const [query, setQuery] = useState("");
-  const [active, setActive] = useState(0);
-  const { folders, notes: hits } = useSearch(query, notes.listed);
+  /** The row that was moved to; null is the first. By path, as results found by meaning come in later. */
+  const [active, setActive] = useState<string | null>(null);
+  const { folders, notes: hits } = useSearch(query, notes.listed, notes.workspace);
   useEscapeKey(true, onClose);
   const rowsRef = useRef<HTMLDivElement>(null);
 
@@ -21,7 +22,8 @@ export const SearchPalette: FC<{ notes: Notes; onClose: () => void }> = ({ notes
     ...folders.map((path) => ({ path, hit: null })),
     ...hits.map((hit) => ({ path: hit.path, hit })),
   ];
-  const at = Math.min(active, rows.length - 1);
+  const at = Math.max(0, rows.findIndex((row) => row.path === active));
+  const moveTo = (i: number) => setActive(rows[Math.max(0, Math.min(i, rows.length - 1))]?.path ?? null);
   useEffect(() => {
     rowsRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [at]);
@@ -54,13 +56,13 @@ export const SearchPalette: FC<{ notes: Notes; onClose: () => void }> = ({ notes
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
-              setActive(0);
+              setActive(null);
             }}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing) return;
               if (e.key === "Enter") open(rows[at], e.shiftKey);
-              else if (e.key === "ArrowDown") setActive(Math.min(at + 1, rows.length - 1));
-              else if (e.key === "ArrowUp") setActive(Math.max(at - 1, 0));
+              else if (e.key === "ArrowDown") moveTo(at + 1);
+              else if (e.key === "ArrowUp") moveTo(at - 1);
               else return;
               e.preventDefault();
               e.stopPropagation();
@@ -89,7 +91,7 @@ export const SearchPalette: FC<{ notes: Notes; onClose: () => void }> = ({ notes
                   role="option"
                   aria-selected={i === at}
                   tabIndex={-1}
-                  onMouseMove={() => setActive(i)}
+                  onMouseMove={() => setActive(row.path)}
                   onClick={(e) => open(row, e.shiftKey)}
                   className={`w-full flex items-start gap-2.5 px-3 py-2 rounded-lg text-left cursor-pointer ${i === at ? "bg-rule" : ""}`}
                 >

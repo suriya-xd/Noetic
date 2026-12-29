@@ -135,22 +135,20 @@ fn data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     app.path().app_data_dir().map_err(|e| format!("The app's data folder can't be found: {}", e))
 }
 
-#[derive(serde::Serialize)]
-struct NoteScore {
-    path: String,
-    score: f32,
-}
-
 /// Each note's best-matching section for a rough note, after bringing the index up to date.
 #[tauri::command(async, rename_all = "snake_case")]
-fn score_notes(app: tauri::AppHandle, vault: Vault, vault_path: String, workspace: String, text: String) -> Result<Vec<NoteScore>, String> {
+fn score_notes(app: tauri::AppHandle, vault: Vault, vault_path: String, workspace: String, text: String) -> Result<Vec<embeddings::NoteScore>, String> {
     let root = std::path::PathBuf::from(opened(&vault, &vault_path)?);
     let data = data_dir(&app)?;
     embeddings::refresh(&root, &workspace, &data, true)?;
-    Ok(embeddings::score(&workspace, &data, &text)?
-        .into_iter()
-        .map(|(path, score)| NoteScore { path, score })
-        .collect())
+    embeddings::score(&workspace, &data, &text)
+}
+
+/// Each note's best-matching section for a search, by the index as it is, so typing never waits
+/// for notes to be embedded.
+#[tauri::command(async, rename_all = "snake_case")]
+fn search_by_meaning(app: tauri::AppHandle, workspace: String, text: String) -> Result<Vec<embeddings::NoteScore>, String> {
+    embeddings::score(&workspace, &data_dir(&app)?, &text)
 }
 
 /// Embeds notes that changed since the last time (after a save or a sync). Returns at once if an
@@ -297,6 +295,7 @@ pub fn run() {
             list_vault_files,
             list_rough_notes,
             score_notes,
+            search_by_meaning,
             refresh_note_index,
             index_progress,
             suggestions_available,

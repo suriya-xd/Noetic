@@ -4,11 +4,12 @@
  * ranks them with the links hierarchy. Pure functions, no UI.
  */
 
-import { folderOf, linkNameOf } from "../notes/paths";
+import { folderOf, linkNameOf, titleOf } from "../notes/paths";
+import { wordsIn } from "../notes/search/textSearch";
 
 export interface Suggestion {
   path: string;
-  /** Cosine similarity of the best-matching section, -1 to 1. */
+  /** Cosine similarity of the best-matching section, -1 to 1, and more when the rough note names the note. */
   score: number;
   /** Below `WEAK_MATCH`: shown as a weak match. */
   weak: boolean;
@@ -19,6 +20,17 @@ export interface Suggestion {
 /** Similarity under which a suggestion is a weak match. Tuned for all-MiniLM-L6-v2. */
 const WEAK_MATCH = 0.3;
 const SUGGESTION_COUNT = 3;
+/** What it adds when a rough note names a note. The model is weak on names, but a title such as "Ideas" is also just a word. */
+const NAMED_BOOST = 0.15;
+const MIN_NAME_CHARS = 3;
+
+/** Whether a text has a note's whole title in it, word for word. */
+export function names(text: string, path: string): boolean {
+  const title = wordsIn(titleOf(path)).map((w) => w.word);
+  if (title.join("").length < MIN_NAME_CHARS) return false;
+  const words = wordsIn(text).map((w) => w.word);
+  return words.some((_, i) => title.every((word, j) => words[i + j] === word));
+}
 
 /**
  * Ranks notes for a rough note. A note's score is its best section, taken across its own sections
@@ -71,12 +83,14 @@ export function hierarchyTrail(path: string, children: ReadonlyMap<string, reado
   return [...folders, ...trail.map(linkNameOf)];
 }
 
-/** The suggestions to show, from each note's best own section score. */
+/** The suggestions to show for a rough note, from each note's best own section score. */
 export function suggestionsFrom(
+  text: string,
   own: ReadonlyMap<string, number>,
   children: ReadonlyMap<string, readonly string[]>
 ): Suggestion[] {
-  return rankNotes(own, children).map(({ path, score }) => ({
+  const scores = new Map([...own].map(([path, score]) => [path, names(text, path) ? score + NAMED_BOOST : score]));
+  return rankNotes(scores, children).map(({ path, score }) => ({
     path,
     score,
     weak: score < WEAK_MATCH,

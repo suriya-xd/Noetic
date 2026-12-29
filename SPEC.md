@@ -132,8 +132,9 @@ Quick captures, filed into the notes later. Built from GitHub issues #1 to #7.
 
 ### 5.4 Suggestions
 - all-MiniLM-L6-v2 (quantized, 23 MB) runs in Rust with ONNX Runtime: linked into the desktop app, and loaded from `libonnxruntime.so` (shipped in the APK) on Android. The model is built into the app; `scripts/fetch-model.mjs` downloads it.
-- One index per workspace in the app's data folder, never synced. Notes are chunked by heading section; a note is embedded again only when its content hash changes (after a save or a sync); a new model rebuilds it. Canvases, images, assets and the inbox are left out. Texts are embedded one at a time, so a vector never depends on what it was embedded with.
-- A note's score is its best section across its own sections and its direct children's (links hierarchy); a child that matches better than its parent ranks above it. Below 0.3 similarity a suggestion is a "weak match"; when all are weak, New standalone note is highlighted. Each shows its place in the hierarchy.
+- One index per workspace in the app's data folder, never synced. Notes are chunked by heading section, and a section of more than about 126 tokens is split between paragraphs, lines or words, so the model reads all of it; a note is embedded again only when its content hash changes (after a save or a sync); a new model rebuilds it. Canvases, images, assets and the inbox are left out. Texts are embedded one at a time, so a vector never depends on what it was embedded with.
+- A note's score is its best section across its own sections and its direct children's (links hierarchy); a child that matches better than its parent ranks above it. Below 0.3 similarity a suggestion is a "weak match"; when all are weak, New standalone note is highlighted. Each shows its place in the hierarchy. A rough note that has a note's whole title in it adds 0.15 to that note.
+- A rough note too long for the model (256 tokens) is compared in pieces, and a note's score is the average of its best for each, by the piece's length.
 - Each filing choice is logged in the app's data folder (rough note vector, chosen note, action) for later re-ranking.
 - The macOS release is Apple Silicon only: there is no prebuilt ONNX Runtime to link for Intel Macs.
 
@@ -157,14 +158,19 @@ Quick captures, filed into the notes later. Built from GitHub issues #1 to #7.
 - Words, ignoring case and accents, by their beginning: "conf" finds "conflict". There is no typo correction. Scripts written without spaces are matched character by character. Words that follow each other as in the query are one match.
 - Ranking is BM25 (`src/notes/search/textSearch.ts`): what has more of the query's words comes first, then the higher score. A word itself counts more than a longer word starting with it.
 
-### 7.2 Searching all notes
+### 7.2 Searching by meaning
+- In the app (not a plain browser), the notes search also finds notes that say the same in other words: "supermarket" finds a groceries list. It uses the model and index of rough note suggestions (5.4), so a note is found this way some seconds after it is saved. Find in note is by words only.
+- Word results show at once. 150 ms after typing pauses, from 3 characters, up to 10 notes of 0.3 similarity or more are blended in by place in the two lists (reciprocal rank fusion, `src/notes/search/blend.ts`). Notes with all the words in their name stay first.
+- A note found by meaning shows the section that matched, unless its best passage has all the words, and opens at that section without find.
+
+### 7.3 Searching all notes
 - Covers names, folder paths and text. A word in the name counts as four in the text. A name is also found by its middle, after the ranked results. Folders are found by name.
 - Each result shows its best passage without Markdown. Opening it opens find in the note, at that passage. A result found only by its name just opens.
 - Canvases are found by their cards, group labels and links, and just open. Rough notes in the inbox and the assets folder are left out.
 - The index is in memory, fed by the same reads as the links index (`src/notes/readPages.ts`), so typing can be found before it is saved.
 - Desktop: Cmd/Ctrl+Shift+F, or the box on the dashboard. Phone: the box in Notes. Tablet: the box above the index.
 
-### 7.3 Find in note
+### 7.4 Find in note
 - Cmd/Ctrl+F, or the search button (in the note's menu on the phone). It starts in the passage that ranks best, or at the selected text, and steps through the note from top to bottom, round the ends. Esc or Back closes it.
 - The current match is selected, so its line shows its Markdown and a match in a link's address can be seen. In a table, the cell is marked instead.
 

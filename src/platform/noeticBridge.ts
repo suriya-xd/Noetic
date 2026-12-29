@@ -1,4 +1,5 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
+import type { NearNote } from "../notes/search/blend";
 import type {
   ConflictFile,
   ConflictResolution,
@@ -145,13 +146,16 @@ export const NoeticBridge = {
   listRoughNotes: (vaultPath: string, workspace: string) =>
     runCommand<RoughNoteFile[]>("list_rough_notes", { vault_path: vaultPath, workspace }),
 
-  /** Whether this build can suggest notes for rough notes (the app with its model). */
+  /** Whether this build has the model that suggests notes for rough notes and searches by meaning. */
   suggestionsAvailable: async (): Promise<boolean> =>
     inNativeApp() && runCommand<boolean>("suggestions_available").catch(() => false),
 
   /** Each note's best-matching section for a rough note; brings the index up to date first. */
   scoreNotes: (vaultPath: string, workspace: string, text: string) =>
-    runCommand<{ path: string; score: number }[]>("score_notes", { vault_path: vaultPath, workspace, text }),
+    runCommand<NearNote[]>("score_notes", { vault_path: vaultPath, workspace, text }),
+
+  /** Each note's best-matching section for a search, by the index as it is. */
+  searchByMeaning: (workspace: string, text: string) => runCommand<NearNote[]>("search_by_meaning", { workspace, text }),
 
   /** Embeds notes changed since last time, in the background. */
   refreshNoteIndex: (vaultPath: string, workspace: string) =>

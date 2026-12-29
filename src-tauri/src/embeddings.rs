@@ -1,14 +1,17 @@
-//! Rough note suggestions: which notes a rough note belongs to, found by similarity search with a
-//! small embedding model that runs on the device (all-MiniLM-L6-v2, quantized, run with ONNX
-//! Runtime). There is no classifier and no training.
+//! Similarity search over the notes, for rough note suggestions (which notes a rough note belongs
+//! to) and for the notes search (what means the same in other words). It uses a small embedding
+//! model that runs on the device (all-MiniLM-L6-v2, quantized, run with ONNX Runtime). There is no
+//! classifier and no training.
 //!
 //! - The model and its vocabulary are built into the app (`scripts/fetch-model.mjs` downloads
 //!   them; build.rs sets `noetic_model` when they are there).
 //! - One index per workspace, in the app's data folder, never synced. Each Markdown note is split
-//!   into chunks by heading section, and a note is embedded again only when its content hash
-//!   changes. A different model rebuilds the whole index. Canvases, images and the inbox are left out.
-//! - A note's score is its best-matching chunk. The page ranks notes with the links hierarchy
-//!   (src/rough-notes/roughSuggestions.ts).
+//!   into chunks by heading section, short enough for the model to read whole, each with the line
+//!   it starts on. A note is embedded again only when its content hash changes. A different model
+//!   rebuilds the whole index. Canvases, images and the inbox are left out.
+//! - A note's score is its best-matching chunk. The page ranks rough note suggestions with
+//!   the links hierarchy (src/rough-notes/roughSuggestions.ts), and blends searches with the word
+//!   search (src/notes/search/blend.ts).
 //! - Each filing choice is logged locally (rough note vector → chosen note) for later re-ranking.
 
 use std::collections::{BTreeMap, HashMap};
@@ -20,12 +23,15 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 /// Changing the model or how notes are chunked changes this, which rebuilds every index.
-pub const MODEL_ID: &str = "all-MiniLM-L6-v2-quantized/chunks-1";
+pub const MODEL_ID: &str = "all-MiniLM-L6-v2-quantized/chunks-2";
 const DIM: usize = 384;
-/// The model was trained on up to 256 tokens; longer input is cut off.
+/// The model reads up to 256 tokens, `[CLS]` and `[SEP]` included; longer input is cut off.
 const MAX_TOKENS: usize = 256;
-/// Sections longer than this are split, so their end isn't lost to the token limit.
-const MAX_CHUNK_CHARS: usize = 1200;
+/// Sections of a note longer than this are split. The model was trained on texts of up to 128
+/// tokens, and a shorter chunk also points to a more exact place in the note.
+const CHUNK_TOKENS: usize = 128 - 2;
+/// A long title and heading never leave less than this of a chunk to the text itself.
+const MIN_BODY_TOKENS: usize = 64;
 
 // ---------------------------------------------------------------------------
 // Tokenizer: BERT's uncased WordPiece, as the model was trained with
@@ -133,6 +139,15 @@ impl Tokenizer {
         ids.extend(pieces);
     }
 
+    /// How many tokens a text is, without `[CLS]` and `[SEP]` and however long it is.
+    pub fn count(&self, text: &str) -> usize {
+        let mut ids = Vec::new();
+        for word in self.basic(text) {
+            self.wordpiece(&word, &mut ids);
+        }
+        ids.len()
+    }
+
     /// `[CLS] tokens [SEP]`, cut to the model's limit.
     pub fn encode(&self, text: &str) -> Vec<i64> {
         let mut ids = vec![self.cls];
@@ -217,6 +232,25 @@ pub fn embed(texts: &[String]) -> Result<Vec<Vec<f32>>, String> {
     texts.iter().map(|text| embed_one(&mut engine, text)).collect()
 }
 
+/// How many tokens a text is to the model.
+fn token_counter() -> Result<impl Fn(&str) -> usize, String> {
+    let engine = engine()?;
+    Ok(move |text: &str| engine.lock().unwrap_or_else(|e| e.into_inner()).tokenizer.count(text))
+}
+
+/// A text to look up, of any length: its pieces' vectors, and the share of the text each one is.
+fn embed_query(text: &str) -> Result<Vec<(Vec<f32>, f32)>, String> {
+    let count = token_counter()?;
+    let lines: Vec<(usize, String)> = text.lines().map(str::to_string).enumerate().collect();
+    let mut pieces: Vec<String> = pack(&lines, MAX_TOKENS - 2, &count).into_iter().map(|(_, t)| t).collect();
+    if pieces.is_empty() {
+        pieces.push(String::new());
+    }
+    let sizes: Vec<f32> = pieces.iter().map(|p| count(p).max(1) as f32).collect();
+    let total: f32 = sizes.iter().sum();
+    Ok(embed(&pieces)?.into_iter().zip(sizes).map(|(v, size)| (v, size / total)).collect())
+}
+
 fn embed_one(engine: &mut Engine, text: &str) -> Result<Vec<f32>, String> {
     use ort::value::Tensor;
     let failed = |e: ort::Error| format!("The suggestions model failed: {}", e);
@@ -246,16 +280,10 @@ fn embed_one(engine: &mut Engine, text: &str) -> Result<Vec<f32>, String> {
 // Chunks
 // ---------------------------------------------------------------------------
 
-/// Note text as plain words: frontmatter left out, `[[links]]` and `[text](url)` turned into
-/// their text.
-fn plain(text: &str) -> String {
-    let text = text.replace("\r\n", "\n");
-    let body = match text.strip_prefix("---\n").and_then(|rest| rest.find("\n---").map(|end| (rest, end))) {
-        Some((rest, end)) => rest[end + 4..].trim_start_matches(|c| c != '\n').to_string(),
-        None => text,
-    };
-    let mut out = String::with_capacity(body.len());
-    let mut rest = body.as_str();
+/// A line as plain words: `[[links]]` and `[text](url)` turned into their text.
+fn plain(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
     while let Some(start) = rest.find("[[") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
@@ -276,57 +304,118 @@ fn plain(text: &str) -> String {
     let mut cleaned = String::with_capacity(out.len());
     let mut chars = out.as_str();
     while let Some(open) = chars.find("](") {
-        let close = chars[open..].find(')').map(|c| open + c);
-        match close {
-            Some(close) => {
-                cleaned.push_str(&chars[..open]);
-                chars = &chars[close + 1..];
-            }
-            None => break,
-        }
+        let Some(close) = chars[open..].find(')').map(|c| open + c) else { break };
+        cleaned.push_str(&chars[..open]);
+        chars = &chars[close + 1..];
     }
     cleaned.push_str(chars);
     cleaned.replace(['[', '!'], "")
 }
 
-/// A note split by heading section, each chunk carrying the note's title and its heading.
-pub fn chunks(title: &str, text: &str) -> Vec<String> {
-    let mut sections: Vec<(String, String)> = vec![(String::new(), String::new())];
+/// How many lines the frontmatter at the top of a note takes.
+fn frontmatter_lines(text: &str) -> usize {
+    let mut lines = text.lines();
+    if lines.next() != Some("---") {
+        return 0;
+    }
+    lines.position(|l| l.starts_with("---")).map_or(0, |end| end + 2)
+}
+
+/// Joins numbered lines into pieces of at most `limit` tokens, each with the line it starts on.
+/// Breaks come between paragraphs where possible, else between lines, else between words.
+fn pack(lines: &[(usize, String)], limit: usize, count: &dyn Fn(&str) -> usize) -> Vec<(usize, String)> {
+    // What stays together: (line, text, tokens, what goes before it when it is joined on).
+    let mut units: Vec<(usize, String, usize, &str)> = Vec::new();
+    for paragraph in lines.split(|(_, l)| l.trim().is_empty()).filter(|p| !p.is_empty()) {
+        let whole = paragraph.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join("\n");
+        let tokens = count(&whole);
+        if tokens <= limit {
+            units.push((paragraph[0].0, whole, tokens, "\n\n"));
+            continue;
+        }
+        for (i, (at, line)) in paragraph.iter().enumerate() {
+            let mut part = String::new();
+            let mut size = 0;
+            let mut before = if i == 0 { "\n\n" } else { "\n" };
+            for word in line.split_whitespace() {
+                let tokens = count(word);
+                if size > 0 && size + tokens > limit {
+                    units.push((*at, std::mem::take(&mut part), size, before));
+                    before = " ";
+                    size = 0;
+                }
+                if !part.is_empty() {
+                    part.push(' ');
+                }
+                part.push_str(word);
+                size += tokens;
+            }
+            units.push((*at, part, size, before));
+        }
+    }
+    let mut pieces: Vec<(usize, String)> = Vec::new();
+    let mut size = 0;
+    for (at, text, tokens, before) in units {
+        match pieces.last_mut() {
+            Some((_, piece)) if size + tokens <= limit => {
+                piece.push_str(before);
+                piece.push_str(&text);
+                size += tokens;
+            }
+            _ => {
+                pieces.push((at, text));
+                size = tokens;
+            }
+        }
+    }
+    pieces
+}
+
+/// Part of a note, as it is embedded.
+#[derive(Debug, PartialEq)]
+pub struct Chunk {
+    /// The line of the note it starts on, from 0.
+    pub line: usize,
+    pub text: String,
+}
+
+/// A note split by heading section, each chunk carrying the note's title and its heading. Long
+/// sections go in pieces the model can read whole, by `count`'s tokens.
+pub fn chunks(title: &str, text: &str, count: &dyn Fn(&str) -> usize) -> Vec<Chunk> {
+    struct Section {
+        heading: String,
+        line: usize,
+        body: Vec<(usize, String)>,
+    }
+    let start = frontmatter_lines(text);
+    let mut sections = vec![Section { heading: String::new(), line: start, body: Vec::new() }];
     let mut fence = false;
-    for line in plain(text).lines() {
+    for (at, line) in text.lines().enumerate().skip(start) {
+        let line = plain(line);
         let t = line.trim_start();
         if t.starts_with("```") || t.starts_with("~~~") {
             fence = !fence;
         }
         let heading = !fence && t.starts_with('#') && t.trim_start_matches('#').starts_with(' ');
         if heading {
-            sections.push((t.trim_start_matches('#').trim().to_string(), String::new()));
+            sections.push(Section { heading: t.trim_start_matches('#').trim().to_string(), line: at, body: Vec::new() });
         } else if let Some(last) = sections.last_mut() {
-            last.1.push_str(line);
-            last.1.push('\n');
+            last.body.push((at, line));
         }
     }
     let mut out = Vec::new();
-    for (heading, body) in sections {
-        let body = body.trim();
-        if body.is_empty() && heading.is_empty() {
+    for Section { heading, line, body } in sections {
+        let lead = if heading.is_empty() { title.to_string() } else { format!("{} — {}", title, heading) };
+        let limit = CHUNK_TOKENS.saturating_sub(count(&lead)).max(MIN_BODY_TOKENS);
+        let pieces = pack(&body, limit, count);
+        if pieces.is_empty() && !heading.is_empty() {
+            out.push(Chunk { line, text: lead });
             continue;
         }
-        let lead = if heading.is_empty() { title.to_string() } else { format!("{} — {}", title, heading) };
-        // Long sections go in pieces, split at paragraph (else line) breaks.
-        let mut piece = String::new();
-        for para in body.split("\n\n") {
-            if !piece.is_empty() && piece.len() + para.len() > MAX_CHUNK_CHARS {
-                out.push(format!("{}\n{}", lead, piece.trim()));
-                piece.clear();
-            }
-            piece.push_str(para);
-            piece.push_str("\n\n");
-        }
-        out.push(format!("{}\n{}", lead, piece.trim()).trim().to_string());
+        out.extend(pieces.into_iter().map(|(line, piece)| Chunk { line, text: format!("{}\n{}", lead, piece) }));
     }
     if out.is_empty() {
-        out.push(title.to_string());
+        out.push(Chunk { line: 0, text: title.to_string() });
     }
     out
 }
@@ -338,19 +427,21 @@ pub fn chunks(title: &str, text: &str) -> Vec<String> {
 #[derive(Serialize, Deserialize, Default)]
 struct StoredIndex {
     model: String,
-    /// Note path → content hash and its chunks' vectors (little-endian f32, base64).
+    /// Note path → content hash, and its chunks' first lines and vectors (little-endian f32, base64).
     notes: BTreeMap<String, StoredNote>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 struct StoredNote {
     hash: String,
+    lines: Vec<usize>,
     vectors: Vec<String>,
 }
 
 struct LoadedNote {
     hash: String,
-    vectors: Vec<Vec<f32>>,
+    /// Each chunk's first line and vector.
+    chunks: Vec<(usize, Vec<f32>)>,
 }
 
 /// Indexes in memory, by file, so a suggestion doesn't read the index from disk each time.
@@ -402,7 +493,7 @@ fn load(file: &Path) -> BTreeMap<String, LoadedNote> {
         .into_iter()
         .filter_map(|(path, n)| {
             let vectors: Option<Vec<Vec<f32>>> = n.vectors.iter().map(|v| decode_vector(v)).collect();
-            Some((path, LoadedNote { hash: n.hash, vectors: vectors? }))
+            Some((path, LoadedNote { hash: n.hash, chunks: n.lines.into_iter().zip(vectors?).collect() }))
         })
         .collect()
 }
@@ -412,7 +503,10 @@ fn save(file: &Path, notes: &BTreeMap<String, LoadedNote>) -> Result<(), String>
         model: MODEL_ID.to_string(),
         notes: notes
             .iter()
-            .map(|(p, n)| (p.clone(), StoredNote { hash: n.hash.clone(), vectors: n.vectors.iter().map(|v| encode_vector(v)).collect() }))
+            .map(|(p, n)| {
+                let (lines, vectors) = n.chunks.iter().map(|(line, v)| (*line, encode_vector(v))).unzip();
+                (p.clone(), StoredNote { hash: n.hash.clone(), lines, vectors })
+            })
             .collect(),
     };
     let failed = |e: std::io::Error| format!("Couldn't save the suggestions index: {}", e);
@@ -481,9 +575,12 @@ pub fn refresh(root: &Path, workspace: &str, data_dir: &Path, wait: bool) -> Res
         PROGRESS_DONE.store(0, Ordering::SeqCst);
         PROGRESS_TOTAL.store(todo.len(), Ordering::SeqCst);
         BUILDING.store(true, Ordering::SeqCst);
+        let count = token_counter()?;
         for (path, hash, text) in &todo {
-            let vectors = embed(&chunks(note_title(path), text))?;
-            notes.insert(path.clone(), LoadedNote { hash: hash.clone(), vectors });
+            let (lines, texts): (Vec<usize>, Vec<String>) =
+                chunks(note_title(path), text, &count).into_iter().map(|c| (c.line, c.text)).unzip();
+            let chunks = lines.into_iter().zip(embed(&texts)?).collect();
+            notes.insert(path.clone(), LoadedNote { hash: hash.clone(), chunks });
             changed = true;
             PROGRESS_DONE.fetch_add(1, Ordering::SeqCst);
         }
@@ -498,31 +595,59 @@ pub fn refresh(root: &Path, workspace: &str, data_dir: &Path, wait: bool) -> Res
     result
 }
 
-/// Each note's best chunk similarity to `text`. Call `refresh` first.
-pub fn score(workspace: &str, data_dir: &Path, text: &str) -> Result<Vec<(String, f32)>, String> {
-    let query = embed(&[text.to_string()])?.pop().unwrap_or_default();
+/// How near a note comes to a text.
+#[derive(Serialize, Debug)]
+pub struct NoteScore {
+    pub path: String,
+    /// Cosine similarity of its best-matching chunk, -1 to 1.
+    pub score: f32,
+    /// The line of the note that chunk starts on, from 0.
+    pub line: usize,
+}
+
+/// Each note's best chunk similarity to `text`, by the index as it is: call `refresh` first when
+/// it has to be up to date. A text too long for the model is compared piece by piece, and a note's
+/// score is the average of its best for each.
+pub fn score(workspace: &str, data_dir: &Path, text: &str) -> Result<Vec<NoteScore>, String> {
+    let query = embed_query(text)?;
     let file = index_file(data_dir, workspace);
     let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
     let cache = loaded.get_or_insert_with(HashMap::new);
     let notes = cache.entry(file.clone()).or_insert_with(|| load(&file));
     Ok(notes
         .iter()
+        .filter(|(_, n)| !n.chunks.is_empty())
         .map(|(path, n)| {
-            let best = n
-                .vectors
-                .iter()
-                .map(|v| v.iter().zip(&query).map(|(a, b)| a * b).sum::<f32>())
-                .fold(f32::MIN, f32::max);
-            (path.clone(), best)
+            let mut score = 0.0;
+            let mut nearest = (f32::MIN, 0);
+            for (vector, share) in &query {
+                let mut best = (f32::MIN, 0);
+                for (line, v) in &n.chunks {
+                    let similarity = v.iter().zip(vector).map(|(a, b)| a * b).sum::<f32>();
+                    if similarity > best.0 {
+                        best = (similarity, *line);
+                    }
+                }
+                score += best.0 * share;
+                if best.0 > nearest.0 {
+                    nearest = best;
+                }
+            }
+            NoteScore { path: path.clone(), score, line: nearest.1 }
         })
-        .filter(|(_, s)| s.is_finite())
+        .filter(|n| n.score.is_finite())
         .collect())
 }
 
 /// Logs a filing choice on this device: the rough note's vector and the note it went into.
 pub fn log_choice(workspace: &str, data_dir: &Path, text: &str, chosen: &str, action: &str) -> Result<(), String> {
     use std::io::Write;
-    let vector = embed(&[text.to_string()])?.pop().unwrap_or_default();
+    let mut vector = vec![0f32; DIM];
+    for (piece, share) in embed_query(text)? {
+        vector.iter_mut().zip(piece).for_each(|(a, b)| *a += b * share);
+    }
+    let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-12);
+    vector.iter_mut().for_each(|x| *x /= norm);
     let line = serde_json::json!({
         "at": chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string(),
         "model": MODEL_ID,
@@ -545,6 +670,10 @@ pub fn log_choice(workspace: &str, data_dir: &Path, text: &str, chosen: &str, ac
 mod tests {
     use super::*;
 
+    fn words(text: &str) -> usize {
+        text.split_whitespace().count()
+    }
+
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("noetic-embed-{}-{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -555,15 +684,41 @@ mod tests {
     #[test]
     fn notes_are_split_by_heading_section() {
         let text = "---\ncreated: x\n---\nintro\n\n# Plan\nstep one\n\n## Later\n- [[Ideas|my ideas]]\n```\n# not a heading\n```\n";
-        let c = chunks("Note", text);
-        assert_eq!(c[0], "Note\nintro");
-        assert_eq!(c[1], "Note — Plan\nstep one");
-        assert!(c[2].starts_with("Note — Later\n- my ideas"));
-        assert!(c[2].contains("# not a heading"));
-        assert_eq!(chunks("Empty", ""), vec!["Empty".to_string()]);
-        assert_eq!(chunks("Long", &"word ".repeat(600)).len(), 1);
-        let paragraphs = vec!["word ".repeat(100); 6].join("\n\n");
-        assert!(chunks("Long", &paragraphs).len() > 1);
+        let c = chunks("Note", text, &words);
+        assert_eq!(c[0], Chunk { line: 3, text: "Note\nintro".into() });
+        assert_eq!(c[1], Chunk { line: 6, text: "Note — Plan\nstep one".into() });
+        assert_eq!(c[2].line, 9);
+        assert!(c[2].text.starts_with("Note — Later\n- my ideas"));
+        assert!(c[2].text.contains("# not a heading"));
+        assert_eq!(chunks("Empty", "", &words), vec![Chunk { line: 0, text: "Empty".into() }]);
+        assert_eq!(chunks("N", "# Only a heading\n", &words), vec![Chunk { line: 0, text: "N — Only a heading".into() }]);
+        // Windows line endings, and a frontmatter that never ends, which is text.
+        assert_eq!(chunks("N", "---\r\na: b\r\n---\r\nhi\r\n", &words), vec![Chunk { line: 3, text: "N\nhi".into() }]);
+        assert_eq!(chunks("N", "---\nhi", &words)[0].line, 0);
+    }
+
+    #[test]
+    fn long_sections_are_split_without_losing_any() {
+        // One line, lines of one paragraph, and paragraphs.
+        for (gap, per_line) in [(" ", 700), ("\n", 20), ("\n\n", 50)] {
+            let all: Vec<String> = (0..700).map(|i| format!("w{}", i)).collect();
+            let text = all.chunks(per_line).map(|l| l.join(" ")).collect::<Vec<_>>().join(gap);
+            let c = chunks("Long", &text, &words);
+            assert!(c.len() > 1);
+            assert!(c.iter().all(|c| words(&c.text) <= CHUNK_TOKENS), "{:?}", gap);
+            let kept: Vec<&str> = c.iter().flat_map(|c| c.text.strip_prefix("Long\n").unwrap().split_whitespace()).collect();
+            assert_eq!(kept, all);
+            // Each starts on the line it says.
+            for c in &c {
+                let first = c.text.split_whitespace().nth(1).unwrap();
+                assert!(text.lines().nth(c.line).unwrap().split_whitespace().any(|w| w == first));
+            }
+        }
+        // Whole paragraphs stay together.
+        let paragraphs = vec!["word ".repeat(80); 3].join("\n\n");
+        assert_eq!(chunks("Long", &paragraphs, &words).iter().map(|c| c.line).collect::<Vec<_>>(), vec![0, 2, 4]);
+        // Even under a title that fills a chunk by itself.
+        assert!(chunks(&"title ".repeat(200), "some text", &words)[0].text.ends_with("some text"));
     }
 
     #[test]
@@ -602,6 +757,7 @@ mod tests {
             vec![id("[CLS]"), id("hello"), id(","), id("world"), id("!"), id("una"), id("##ffa"), id("##ble"), id("[SEP]")]
         );
         assert_eq!(t.encode(&"word ".repeat(1000)).len(), MAX_TOKENS);
+        assert_eq!(t.count(&"word ".repeat(1000)), 1000);
     }
 
     #[cfg(noetic_model)]
@@ -630,7 +786,7 @@ mod tests {
         std::fs::write(root.join("Cooking.md"), "# Pasta\nBoil water, add salt and spaghetti.\n").unwrap();
         std::fs::write(root.join("Rust.md"), "# Ownership\nThe borrow checker enforces lifetimes.\n").unwrap();
         refresh(&root, "W", &data, true).unwrap();
-        let scores: HashMap<String, f32> = score("W", &data, "how long should spaghetti boil").unwrap().into_iter().collect();
+        let scores: HashMap<String, f32> = score("W", &data, "how long should spaghetti boil").unwrap().into_iter().map(|n| (n.path, n.score)).collect();
         assert!(scores["Cooking.md"] > scores["Rust.md"]);
 
         // Unchanged notes aren't embedded again: their stored vectors stay byte for byte.
@@ -644,5 +800,28 @@ mod tests {
         log_choice("W", &data, "spaghetti", "Cooking.md", "append").unwrap();
         let log = std::fs::read_to_string(data.join("rough-notes/choices-W.jsonl")).unwrap();
         assert!(log.contains("\"chosen\":\"Cooking.md\""));
+    }
+
+    #[cfg(noetic_model)]
+    #[test]
+    fn the_end_of_a_long_text_counts() {
+        let root = temp("long");
+        let data = temp("long-data");
+        let filler = "The meeting covered the budget and the hiring plan for next year. ".repeat(40);
+        std::fs::write(root.join("Minutes.md"), format!("{}\n{}Boil the spaghetti in salted water.\n", "Monday", filler)).unwrap();
+        std::fs::write(root.join("Budget.md"), "The budget and the hiring plan for next year.\n").unwrap();
+        std::fs::write(root.join("Cooking.md"), "# Sauce\nTomatoes.\n\n# Pasta\nBoil water, add salt and spaghetti.\n").unwrap();
+        refresh(&root, "W", &data, true).unwrap();
+        let find = |text: &str| -> HashMap<String, NoteScore> {
+            score("W", &data, text).unwrap().into_iter().map(|n| (n.path.clone(), n)).collect()
+        };
+        let pasta = find("cooking pasta");
+        assert_eq!(pasta["Cooking.md"].line, 4);
+        // In the note: the last sentence is past what the model reads at once.
+        assert!(pasta["Minutes.md"].score > pasta["Budget.md"].score + 0.1, "{:?}", pasta);
+        // In what is looked up.
+        let without = find(&filler)["Cooking.md"].score;
+        let with = find(&format!("{}\n\n{}", filler, "Boil spaghetti in salted water. ".repeat(20)))["Cooking.md"].score;
+        assert!(with > without + 0.1, "{} vs {}", with, without);
     }
 }

@@ -1,6 +1,6 @@
 import { EditorState } from "@codemirror/state";
 import type { TransactionSpec } from "@codemirror/state";
-import { findField, findInNote, findSpec, samePlace, stepSpec } from "../src/editor/findInNote";
+import { findField, findInNote, findSpec, lineSpec, samePlace, stepSpec } from "../src/editor/findInNote";
 import { markdownTables } from "../src/editor/markdownTables";
 import { eq } from "./check";
 
@@ -47,3 +47,8 @@ eq("text added above", samePlace("one sync two", "new one sync two", 4), 8);
 eq("text removed above", samePlace("old one sync two", "one sync two", 8), 4);
 eq("text changed below", samePlace("one sync two", "one sync two three", 4), 4);
 eq("the place itself is gone", samePlace("one sync two", "one", 4), 3);
+
+console.log("\ngoing to a line");
+const cursor = (line: number) => apply(note(text), lineSpec(note(text), line)).selection.main.from;
+eq("the cursor is at its start", [cursor(0), cursor(2)], [0, 10]);
+eq("past the end: the last line", cursor(99), 25);

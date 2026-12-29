@@ -71,6 +71,15 @@ export function findSpec(state: EditorState, query: string, near?: number): Tran
   return show(state, { query, matches, current: matchFrom(matches, near ?? bestPassage(text, query)?.from ?? 0) });
 }
 
+/** Brings a line (from 0) to the middle of the page, with the cursor on it. */
+export function lineSpec(state: EditorState, line: number): TransactionSpec {
+  const { from } = state.doc.line(Math.min(line + 1, state.doc.lines));
+  return {
+    effects: EditorView.scrollIntoView(from, { y: "center" }),
+    selection: tableAt(state, from) ? undefined : { anchor: from },
+  };
+}
+
 /** Goes to the next match down the page, or up, round the ends; null without matches. */
 export function stepSpec(state: EditorState, by: 1 | -1): TransactionSpec | null {
   const find = state.field(findField);

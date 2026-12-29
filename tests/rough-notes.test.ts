@@ -14,7 +14,7 @@ import {
   uniqueNotePath,
 } from "../src/rough-notes/roughNotes";
 import type { FilingIO } from "../src/rough-notes/roughNotes";
-import { hierarchyTrail, rankNotes, suggestionsFrom } from "../src/rough-notes/roughSuggestions";
+import { hierarchyTrail, names, rankNotes, suggestionsFrom } from "../src/rough-notes/roughSuggestions";
 import { eq } from "./check";
 
 const when = new Date(2026, 11, 10, 14, 32, 5, 7);
@@ -188,7 +188,12 @@ console.log("\nsuggestions");
   eq("fewer when there are fewer notes", rankNotes(new Map([["A.md", 0.5]]), new Map()).length, 1);
   eq("trail through the links hierarchy", hierarchyTrail("Ideas.md", children), ["Projects", "Noetic", "Ideas"]);
   eq("trail through folders", hierarchyTrail("work/plans/Q1.md", new Map()), ["work", "plans", "Q1"]);
-  const weak = suggestionsFrom(new Map([["A.md", 0.1], ["B.md", 0.2]]), new Map());
+  eq("a title in the text", names("ask about noetic roadmap, soon", "Work/Noetic Roadmap.md"), true);
+  eq("not part of one, or of a word", [names("the roadmap", "Noetic Roadmap.md"), names("planning", "Plan.md")], [false, false]);
+  eq("not a very short one", names("to do it", "It.md"), false);
+  const named = suggestionsFrom("for noetic: fix it", new Map([["Other.md", 0.4], ["Noetic.md", 0.35]]), new Map());
+  eq("a note it names comes first", named.map((s) => s.path), ["Noetic.md", "Other.md"]);
+  const weak = suggestionsFrom("", new Map([["A.md", 0.1], ["B.md", 0.2]]), new Map());
   eq("weak matches are marked", weak.map((s) => s.weak), [true, true]);
   eq("a parent with a better own section stays first", rankNotes(new Map([["P.md", 0.7], ["C.md", 0.5]]), new Map([["P.md", ["C.md"]]]))[0].path, "P.md");
 }

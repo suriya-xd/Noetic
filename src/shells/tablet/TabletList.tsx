@@ -24,6 +24,7 @@ interface TabletListProps {
   inboxPage: ReactNode;
   /** Everything there is, for searching. */
   listed: VaultEntry[];
+  workspace: string;
   /** What is typed in the search box; its results replace the rows. */
   query: string;
   onQuery: (query: string) => void;
@@ -136,6 +137,7 @@ export const TabletList: FC<TabletListProps> = ({
   marks,
   inboxPage,
   listed,
+  workspace,
   query,
   onQuery,
   onOpenFolder,
@@ -183,7 +185,7 @@ export const TabletList: FC<TabletListProps> = ({
         )}
       </div>
       {query.trim() ? (
-        <TabletSearch query={query} listed={listed} activeFilePath={activeFilePath} onOpenFolder={onOpenFolder} onOpenFile={onOpenFile} />
+        <TabletSearch query={query} listed={listed} workspace={workspace} activeFilePath={activeFilePath} onOpenFolder={onOpenFolder} onOpenFile={onOpenFile} />
       ) : (
         <>
           <header className="shrink-0 px-5 pt-5 pb-4">

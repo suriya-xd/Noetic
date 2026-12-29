@@ -12,6 +12,7 @@ import { itemLook } from "./tabletUi";
 interface TabletSearchProps {
   query: string;
   listed: VaultEntry[];
+  workspace: string;
   activeFilePath: string | null;
   onOpenFolder: (path: string) => void;
   onOpenFile: (path: string, options?: OpenFileOptions) => void;
@@ -20,8 +21,8 @@ interface TabletSearchProps {
 const ROW = "t-press w-full px-4 flex gap-3.5 text-left hover:bg-leaf-2/50 active:bg-leaf-2";
 
 /** What the search finds, in place of the index's rows. A note opens at the match. */
-export const TabletSearch: FC<TabletSearchProps> = ({ query, listed, activeFilePath, onOpenFolder, onOpenFile }) => {
-  const { folders, notes } = useSearch(query, listed);
+export const TabletSearch: FC<TabletSearchProps> = ({ query, listed, workspace, activeFilePath, onOpenFolder, onOpenFile }) => {
+  const { folders, notes } = useSearch(query, listed, workspace);
   if (!folders.length && !notes.length) {
     return (
       <div className="px-6 pt-12 text-center">

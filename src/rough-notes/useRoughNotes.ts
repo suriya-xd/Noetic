@@ -37,7 +37,7 @@ export function useRoughNotes({ vaultPath, workspace, filesRef, saves, changeOnD
   );
 
   // Suggestions come from an embedding model in the app (not in a plain browser). Its index is
-  // brought up to date some time after the notes change, so filing finds it ready.
+  // brought up to date some time after the notes change, so filing and the notes search find it ready.
   const [canSuggest, setCanSuggest] = useState(false);
   useEffect(() => void NoeticBridge.suggestionsAvailable().then(setCanSuggest), []);
   useEffect(() => {
@@ -58,7 +58,7 @@ export function useRoughNotes({ vaultPath, workspace, filesRef, saves, changeOnD
       try {
         const scores = await NoeticBridge.scoreNotes(vaultPath, workspace, formatRoughContent(text));
         const { children } = forwardLinkHierarchy(filesRef.current);
-        return suggestionsFrom(new Map(scores.map((s) => [s.path, s.score])), children);
+        return suggestionsFrom(text, new Map(scores.map((s) => [s.path, s.score])), children);
       } finally {
         clearInterval(poll);
       }

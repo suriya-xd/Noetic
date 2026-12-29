@@ -141,6 +141,7 @@ export const TabletShell: FC<ShellProps> = (shell) => {
       marks={marks}
       inboxPage={shell.inboxPage}
       listed={listed}
+      workspace={shell.notes.workspace}
       query={query}
       onQuery={setQuery}
       onOpenFolder={openFolder}

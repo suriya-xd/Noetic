@@ -13,7 +13,7 @@ Noetic is an Obsidian-style note-taking app built with **Tauri v2 (Rust) + React
 ## Highlights
 
 - **Write in Markdown, see it rendered.** A CodeMirror 6 editor with Obsidian-style live preview, `[[wikilinks]]`, backlinks, tables, images, block drag-and-drop and tabs.
-- **Search that lands on the spot.** Ranked (BM25) search over names and text with Cmd/Ctrl+Shift+F; a result opens at the matching passage, with find in note (Cmd/Ctrl+F) already filled in.
+- **Search that lands on the spot.** Ranked (BM25) search over names and text with Cmd/Ctrl+Shift+F; a result opens at the matching passage, with find in note (Cmd/Ctrl+F) already filled in. The on-device model also finds notes that say the same in other words.
 - **Canvas.** Infinite-canvas boards in the open [JSON Canvas](https://jsoncanvas.org/) format, synced card by card.
 - **Automatic git sync, no git knowledge needed.** Sign in with GitHub once; the app creates a private `noetic-notes` repo and keeps it in sync in the background.
 - **Real merging, not "last write wins".** Edits to different notes, or different lines of one note, combine automatically. True conflicts are marked and resolved in a side-by-side picker while everything else keeps syncing.
